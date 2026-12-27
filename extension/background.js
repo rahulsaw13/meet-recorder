@@ -29,8 +29,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   }
 
-  // Forward Meet audio chunks & live status straight to the open Side Panel
-  if (msg.type === 'PULSE_AUDIO_CHUNK' || msg.type === 'PULSE_STATUS') {
+  // Forward Meet audio chunks, slide keyframes & live status straight to the open Side Panel
+  if (msg.type === 'PULSE_AUDIO_CHUNK' || msg.type === 'PULSE_KEYFRAME' || msg.type === 'PULSE_STATUS') {
     chrome.runtime.sendMessage(msg).catch(() => {});
   }
 });

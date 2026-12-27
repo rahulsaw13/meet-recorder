@@ -278,9 +278,63 @@
   addEventListener('pagehide', () => { if (recorder) recorder.stop(); if (pulseActive) stopPulse(); });
   addEventListener('beforeunload', e => { if (recorder) { e.preventDefault(); e.returnValue = ''; } });
 
-  // ---- PulseEngine Fast Audio Bridge (3.5s silence-gated chunks -> Side Panel) ----
-  let pulseActive = false, pulseCtx = null, pulseMic = null, pulseBus = null, pulseTimer = null, pulseMeterTimer = null, pulsePeak = 0, pulseRec = null;
+  // ---- PulseEngine Fast Audio + Smart Slide Bridge (3.5s chunks -> Side Panel) ----
+  let pulseActive = false, pulseCtx = null, pulseMic = null, pulseBus = null, pulseTimer = null, pulseMeterTimer = null, pulseFrameTimer = null, pulsePrevThumb = null, pulsePeak = 0, pulseRec = null;
   const pulseTapped = new Set();
+
+  // Finds the largest visible video in Meet (automatically picks the shared screen/presentation!)
+  function pickPresentationVideo() {
+    let best = null, bestArea = 0;
+    document.querySelectorAll('video').forEach(v => {
+      if (!v.videoWidth || !v.videoHeight || v.readyState < 2) return;
+      const r = v.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (area > bestArea && r.width >= 200 && r.height >= 120) {
+        bestArea = area;
+        best = v;
+      }
+    });
+    return best;
+  }
+
+  function startPulseSlideWatcher() {
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = 64;
+    thumbCanvas.height = 36;
+    const thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true });
+    const fullCanvas = document.createElement('canvas');
+    const fullCtx = fullCanvas.getContext('2d');
+    pulsePrevThumb = null;
+
+    const check = () => {
+      if (!pulseActive || !thumbCtx || !fullCtx) return;
+      const v = pickPresentationVideo();
+      if (!v) return;
+      try {
+        thumbCtx.drawImage(v, 0, 0, 64, 36);
+        const cur = thumbCtx.getImageData(0, 0, 64, 36).data;
+        let changed = pulsePrevThumb === null;
+        if (!changed) {
+          let diffSum = 0;
+          for (let i = 0; i < cur.length; i += 4) {
+            diffSum += Math.abs(cur[i] - pulsePrevThumb[i]) + Math.abs(cur[i + 1] - pulsePrevThumb[i + 1]) + Math.abs(cur[i + 2] - pulsePrevThumb[i + 2]);
+          }
+          if (diffSum / (64 * 36 * 3) > 12) changed = true;
+        }
+        if (!changed) return;
+        pulsePrevThumb = new Uint8ClampedArray(cur);
+        const scale = Math.min(1, 1024 / v.videoWidth);
+        fullCanvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+        fullCanvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+        fullCtx.drawImage(v, 0, 0, fullCanvas.width, fullCanvas.height);
+        const dataUrl = fullCanvas.toDataURL('image/jpeg', 0.7);
+        chrome.runtime.sendMessage({ type: 'PULSE_KEYFRAME', dataUrl }).catch(() => {});
+      } catch {}
+    };
+
+    setTimeout(check, 1200);
+    pulseFrameTimer = setInterval(check, 3500);
+  }
 
   function pulseTapMeetAudio() {
     if (!pulseBus || !pulseCtx) return;
@@ -311,6 +365,9 @@
     pulseActive = false;
     clearTimeout(pulseTimer);
     clearInterval(pulseMeterTimer);
+    clearInterval(pulseFrameTimer);
+    pulseFrameTimer = null;
+    pulsePrevThumb = null;
     if (pulseRec && pulseRec.state !== 'inactive') { try { pulseRec.stop(); } catch {} }
     pulseRec = null;
     pulseMic?.getTracks().forEach(t => t.stop());
@@ -361,7 +418,8 @@
       $('pulse').textContent = '⚡ Live';
       $('pulse').style.background = '#34d399';
       $('pulse').style.color = '#020617';
-      chrome.runtime.sendMessage({ type: 'PULSE_STATUS', text: 'Streaming Meet + Mic (3.5s silence-gated chunks)…' }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'PULSE_STATUS', text: 'Streaming Meet + Mic + slides (3.5s silence-gated)…' }).catch(() => {});
+      startPulseSlideWatcher();
 
       const nextChunk = () => {
         if (!pulseActive) return;

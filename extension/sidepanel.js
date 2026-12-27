@@ -30,6 +30,7 @@ Your job is to turn live meeting transcripts into crisp, accurate notes and tech
 - For Mermaid flow diagrams, output valid syntax inside a \`\`\`mermaid fenced block and always quote labels containing parentheses or punctuation: id["Label (Info)"].`;
 
 const transcript = [];
+const slideFrames = [];
 let lastOutput = '';
 let activeController = null;
 let lastAutoIndex = 0;
@@ -93,6 +94,22 @@ function addTranscriptLine(text, tag = 'call') {
       void runAutoNotesTick();
     }, 15000);
   }
+}
+
+function addSlideFrame(dataUrl) {
+  if (!dataUrl) return;
+  slideFrames.push(dataUrl);
+  while (slideFrames.length > 4) slideFrames.shift();
+  const bar = $('slidesBar');
+  bar.style.display = 'flex';
+  bar.innerHTML = `<span class="muted" id="slidesLabel" style="flex-shrink:0;">Slides (${slideFrames.length})</span>`;
+  slideFrames.forEach((src, i) => {
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = `Slide ${i + 1}`;
+    img.style.cssText = 'height:28px;width:48px;object-fit:cover;border-radius:4px;border:1px solid #334155;flex-shrink:0;';
+    bar.appendChild(img);
+  });
 }
 
 function base64ToBlob(base64, mimeType) {
@@ -226,6 +243,20 @@ async function runInference(userPrompt, mode = 'notes', isAuto = false) {
   let ttft = null;
   let full = '';
 
+  const supportsVision = cfg.provider !== 'groq';
+  const usableFrames = supportsVision ? slideFrames.slice(-3) : [];
+  const finalPrompt =
+    usableFrames.length > 0
+      ? `${userPrompt}\n\nATTACHED PRESENTATION FRAMES (${usableFrames.length}): Read any slides, diagrams, tables, code, or numbers visible in these frames alongside the transcript.`
+      : userPrompt;
+  const userContent =
+    usableFrames.length > 0
+      ? [
+          { type: 'text', text: finalPrompt },
+          ...usableFrames.map((url) => ({ type: 'image_url', image_url: { url } })),
+        ]
+      : finalPrompt;
+
   try {
     const res = await fetch(`${preset.baseUrl}/chat/completions`, {
       method: 'POST',
@@ -240,7 +271,7 @@ async function runInference(userPrompt, mode = 'notes', isAuto = false) {
         stream: true,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt },
+          { role: 'user', content: userContent },
         ],
       }),
     });
@@ -297,6 +328,9 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'PULSE_AUDIO_CHUNK' && msg.base64) {
     void transcribeChunk(msg.base64, msg.mimeType);
   }
+  if (msg.type === 'PULSE_KEYFRAME' && msg.dataUrl) {
+    addSlideFrame(msg.dataUrl);
+  }
   if (msg.type === 'PULSE_STATUS') {
     if (msg.text) setStatus(msg.text);
     // Automatically run final Complete Notes + Flow Diagram when the meeting stops!
@@ -312,8 +346,10 @@ $('provider').onchange = saveConfig;
 $('autoLive').onchange = saveConfig;
 $('clearBtn').onclick = () => {
   transcript.length = 0;
+  slideFrames.length = 0;
   lastAutoIndex = 0;
   lastOutput = '';
+  $('slidesBar').style.display = 'none';
   $('feed').innerHTML = '<div class="muted">Cleared.</div>';
   $('output').textContent = 'Ready.';
 };
