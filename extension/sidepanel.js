@@ -209,7 +209,7 @@ async function runFinalWrapUp() {
   }
   const fullTranscript = transcript.map((t) => `[${t.time}] ${t.text}`).join('\n');
   await runInference(
-    `The meeting has ended. Produce:\n1. **Complete Meeting Notes** (Summary, Key Decisions, Action Items with owners/dates, Open Questions).\n2. **Technical Flow Diagram** — if ANY technical workflow, architecture, API flow, or process was discussed, include a clean Mermaid \`\`\`mermaid flowchart block representing it. (If none was discussed, omit the diagram.)\n\nFULL MEETING TRANSCRIPT:\n${fullTranscript}`,
+    `The meeting has ended. Produce a THOROUGH, COMPLETE wrap-up (do NOT over-compress):\n1. **Complete Meeting Notes** — every topic, screen, field, rule, configuration option, example, module, Key Decisions, Action Items with owners/dates, and Open Questions from the transcript and slides.\n2. **Technical Flow Diagram** — if ANY technical workflow, architecture, API flow, or process was discussed, include a clean Mermaid \`\`\`mermaid flowchart block representing all steps and branches accurately. (If none was discussed, omit the diagram.)\n\nFULL MEETING TRANSCRIPT:\n${fullTranscript}`,
     'final',
     false,
   );
