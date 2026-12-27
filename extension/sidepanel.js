@@ -52,6 +52,7 @@ function getConfig() {
     provider: $('provider').value,
     apiKey: $('apiKey').value.trim(),
     autoLive: $('autoLive').checked,
+    localWhisper: $('localWhisper').checked,
   };
 }
 
@@ -62,6 +63,7 @@ function loadConfig() {
     if (cfg.provider) $('provider').value = cfg.provider;
     if (cfg.apiKey) $('apiKey').value = cfg.apiKey;
     if (typeof cfg.autoLive === 'boolean') $('autoLive').checked = cfg.autoLive;
+    if (typeof cfg.localWhisper === 'boolean') $('localWhisper').checked = cfg.localWhisper;
   });
 }
 
@@ -121,8 +123,8 @@ function base64ToBlob(base64, mimeType) {
 
 async function transcribeChunk(base64, mimeType) {
   const cfg = getConfig();
-  if (!cfg.apiKey) {
-    setStatus('Paste an API key above and click Save to start auto-transcription.', true);
+  if (!cfg.localWhisper && !cfg.apiKey) {
+    setStatus('Paste an API key above (or enable Free Local Whisper) to start transcription.', true);
     return;
   }
   const start = performance.now();
@@ -130,7 +132,18 @@ async function transcribeChunk(base64, mimeType) {
 
   try {
     let text = '';
-    if (cfg.provider === 'groq' || cfg.provider === 'openai') {
+    if (cfg.localWhisper) {
+      const blob = base64ToBlob(base64, mimeType);
+      const form = new FormData();
+      form.append('file', blob, 'chunk.webm');
+      const res = await fetch('http://localhost:8765/v1/audio/transcriptions', {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) throw new Error(`Local Whisper HTTP ${res.status}`);
+      const json = await res.json();
+      text = (json.text || '').trim();
+    } else if (cfg.provider === 'groq' || cfg.provider === 'openai') {
       const blob = base64ToBlob(base64, mimeType);
       const form = new FormData();
       form.append('file', blob, 'chunk.webm');
@@ -344,6 +357,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 $('saveKey').onclick = saveConfig;
 $('provider').onchange = saveConfig;
 $('autoLive').onchange = saveConfig;
+$('localWhisper').onchange = saveConfig;
 $('clearBtn').onclick = () => {
   transcript.length = 0;
   slideFrames.length = 0;
