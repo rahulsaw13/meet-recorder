@@ -58,6 +58,7 @@
         <input type="checkbox" id="mic" checked> Mic
       </label>
       <button id="rec">● Record</button>
+      <button id="pulse" style="background:#0ea5e9;color:#020617;font-weight:600;" title="Open PulseEngine live AI notes & diagrams">⚡ Pulse</button>
       <span class="dot" id="dot" hidden></span>
       <span id="time" hidden>00:00:00</span>
       <span class="meter" id="mSys" hidden title="Meeting audio level">Meet<b><i></i></b></span>
@@ -274,10 +275,125 @@
   }
 
   // Leaving the call or closing the tab finalises the file instead of losing it
-  addEventListener('pagehide', () => { if (recorder) recorder.stop(); });
+  addEventListener('pagehide', () => { if (recorder) recorder.stop(); if (pulseActive) stopPulse(); });
   addEventListener('beforeunload', e => { if (recorder) { e.preventDefault(); e.returnValue = ''; } });
 
+  // ---- PulseEngine Fast Audio Bridge (3.5s silence-gated chunks -> Side Panel) ----
+  let pulseActive = false, pulseCtx = null, pulseMic = null, pulseBus = null, pulseTimer = null, pulseMeterTimer = null, pulsePeak = 0, pulseRec = null;
+  const pulseTapped = new Set();
+
+  function pulseTapMeetAudio() {
+    if (!pulseBus || !pulseCtx) return;
+    document.querySelectorAll('audio, video').forEach(el => {
+      const s = el.srcObject;
+      if (!(s instanceof MediaStream) || pulseTapped.has(s.id) || !s.getAudioTracks().length) return;
+      pulseTapped.add(s.id);
+      pulseCtx.createMediaStreamSource(s).connect(pulseBus);
+    });
+  }
+
+  function sendChunkToPanel(blob) {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const base64 = result.split(',')[1] || '';
+      if (!base64) return;
+      chrome.runtime.sendMessage({
+        type: 'PULSE_AUDIO_CHUNK',
+        base64,
+        mimeType: blob.type || 'audio/webm'
+      }).catch(() => {});
+    };
+    reader.readAsDataURL(blob);
+  }
+
+  function stopPulse() {
+    pulseActive = false;
+    clearTimeout(pulseTimer);
+    clearInterval(pulseMeterTimer);
+    if (pulseRec && pulseRec.state !== 'inactive') { try { pulseRec.stop(); } catch {} }
+    pulseRec = null;
+    pulseMic?.getTracks().forEach(t => t.stop());
+    pulseMic = null;
+    pulseCtx?.close();
+    pulseCtx = null;
+    pulseBus = null;
+    pulseTapped.clear();
+    $('pulse').textContent = '⚡ Pulse';
+    $('pulse').style.background = '#0ea5e9';
+    $('pulse').style.color = '#020617';
+    chrome.runtime.sendMessage({ type: 'PULSE_STATUS', event: 'stopped', text: 'Pulse audio stream stopped.' }).catch(() => {});
+  }
+
+  async function togglePulse() {
+    chrome.runtime.sendMessage({ type: 'OPEN_PULSE_PANEL' }).catch(() => {});
+    if (pulseActive) { stopPulse(); return; }
+
+    try {
+      pulseCtx = new AudioContext();
+      await pulseCtx.resume();
+      const dest = pulseCtx.createMediaStreamDestination();
+      pulseBus = pulseCtx.createGain();
+      pulseBus.connect(dest);
+      pulseTapMeetAudio();
+
+      if ($('mic').checked) {
+        try {
+          pulseMic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+          pulseCtx.createMediaStreamSource(pulseMic).connect(dest);
+        } catch {}
+      }
+
+      const analyser = pulseCtx.createAnalyser();
+      analyser.fftSize = 512;
+      dest.stream && pulseCtx.createMediaStreamSource(dest.stream).connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      pulsePeak = 0;
+      pulseMeterTimer = setInterval(() => {
+        pulseTapMeetAudio();
+        if (pulseCtx?.state === 'suspended') pulseCtx.resume();
+        analyser.getFloatTimeDomainData(buf);
+        for (const v of buf) { const a = Math.abs(v); if (a > pulsePeak) pulsePeak = a; }
+      }, 150);
+
+      const audioMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported(m)) || '';
+      pulseActive = true;
+      $('pulse').textContent = '⚡ Live';
+      $('pulse').style.background = '#34d399';
+      $('pulse').style.color = '#020617';
+      chrome.runtime.sendMessage({ type: 'PULSE_STATUS', text: 'Streaming Meet + Mic (3.5s silence-gated chunks)…' }).catch(() => {});
+
+      const nextChunk = () => {
+        if (!pulseActive) return;
+        let peakInChunk = pulsePeak;
+        pulsePeak = 0;
+        const chunks = [];
+        const r = new MediaRecorder(dest.stream, { mimeType: audioMime || undefined, audioBitsPerSecond: 48000 });
+        pulseRec = r;
+        const poll = setInterval(() => { if (pulsePeak > peakInChunk) peakInChunk = pulsePeak; }, 150);
+        r.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        r.onstop = () => {
+          clearInterval(poll);
+          if (!pulseActive && !chunks.length) return;
+          if (peakInChunk >= 0.015 && chunks.length) {
+            sendChunkToPanel(new Blob(chunks, { type: audioMime || 'audio/webm' }));
+          }
+        };
+        r.start();
+        pulseTimer = setTimeout(() => {
+          if (r.state !== 'inactive') { try { r.stop(); } catch {} }
+          nextChunk();
+        }, 3500);
+      };
+      nextChunk();
+    } catch (e) {
+      say('Pulse error: ' + e.message);
+      stopPulse();
+    }
+  }
+
   $('rec').onclick = start;
+  $('pulse').onclick = togglePulse;
   $('pause').onclick = togglePause;
   $('stop').onclick = stop;
 })();

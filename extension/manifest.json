@@ -1,8 +1,23 @@
 {
   "manifest_version": 3,
-  "name": "Meet Recorder",
-  "version": "1.0.0",
-  "description": "Adds a Record button to Google Meet. Records the meeting video, everyone's audio and your mic.",
+  "name": "Meet Recorder + PulseEngine",
+  "version": "2.0.0",
+  "description": "Adds a Record + Pulse AI button to Google Meet. Records video, everyone's audio, your mic, and runs live transcription, notes, and flow diagrams in a fast side panel.",
+  "permissions": ["sidePanel", "storage"],
+  "host_permissions": [
+    "https://api.groq.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.openai.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Open PulseEngine Side Panel"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
   "content_scripts": [
     {
       "matches": ["https://meet.google.com/*"],
