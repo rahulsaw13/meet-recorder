@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meet Recorder + PulseEngine",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Self-contained Google Meet recorder & live AI meeting assistant: records video/audio, captures free live speaker captions + presentation slides, and builds complete notes & Mermaid flow diagrams with zero external servers.",
   "permissions": ["sidePanel", "storage"],
   "host_permissions": [

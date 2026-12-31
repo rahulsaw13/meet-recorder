@@ -279,7 +279,7 @@
   addEventListener('beforeunload', e => { if (recorder) { e.preventDefault(); e.returnValue = ''; } });
 
   // ---- PulseEngine Self-Contained Bridge v3.1 (Murphy's-Law Hardened) ----
-  let pulseActive = false, pulseCtx = null, pulseMic = null, pulseBus = null;
+  let pulseActive = false, pulseStarting = false, pulseCtx = null, pulseMic = null, pulseBus = null;
   let pulseCallAn = null, pulseMicAn = null;
   let pulseTimer = null, pulseMeterTimer = null, pulseFrameTimer = null, pulseHeartbeatTimer = null;
   let pulsePrevThumb = null, pulsePeak = 0, pulseRec = null;
@@ -295,12 +295,14 @@
       if (!chrome?.runtime?.id) {
         say('Extension updated — press F5 to refresh this Meet tab!', 0);
         if (pulseActive) stopPulse(true);
-        return;
+        return false;
       }
       chrome.runtime.sendMessage(msg).catch(() => {});
+      return true;
     } catch {
       say('Extension updated — press F5 to refresh this Meet tab!', 0);
       if (pulseActive) stopPulse(true);
+      return false;
     }
   }
 
@@ -502,34 +504,43 @@
   }
 
   async function togglePulse() {
-    safeSend({ type: 'OPEN_PULSE_PANEL' });
+    if (pulseStarting) return;
+    if (!safeSend({ type: 'OPEN_PULSE_PANEL' })) return;
     if (pulseActive) { stopPulse(); return; }
 
+    pulseStarting = true;
+    let localCtx = null;
     try {
       pulseChunksSent = 0;
       pulseChunksSkipped = 0;
       pulseChunkSeq = 0;
       pulseCaptionsCount = 0;
-      pulseCtx = new AudioContext();
-      await pulseCtx.resume();
-      const dest = pulseCtx.createMediaStreamDestination();
+
+      localCtx = new AudioContext();
+      pulseCtx = localCtx;
+      await localCtx.resume();
+      if (pulseCtx !== localCtx) return; // stopped while awaiting resume
+
+      const dest = localCtx.createMediaStreamDestination();
 
       // Call audio bus (Meet WebRTC <audio>/<video> elements)
-      pulseBus = pulseCtx.createGain();
+      pulseBus = localCtx.createGain();
       pulseBus.connect(dest);
-      pulseCallAn = pulseCtx.createAnalyser();
+      pulseCallAn = localCtx.createAnalyser();
       pulseCallAn.fftSize = 512;
       pulseBus.connect(pulseCallAn);
       pulseTapMeetAudio();
 
       // Microphone (graceful fallback if denied or muted)
       let micOk = false;
-      if ($('mic').checked) {
+      if ($('mic')?.checked && navigator.mediaDevices?.getUserMedia) {
         try {
-          pulseMic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-          const micSrc = pulseCtx.createMediaStreamSource(pulseMic);
+          const ms = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+          if (pulseCtx !== localCtx) { ms.getTracks().forEach(t => t.stop()); return; }
+          pulseMic = ms;
+          const micSrc = localCtx.createMediaStreamSource(ms);
           micSrc.connect(dest);
-          pulseMicAn = pulseCtx.createAnalyser();
+          pulseMicAn = localCtx.createAnalyser();
           pulseMicAn.fftSize = 512;
           micSrc.connect(pulseMicAn);
           micOk = true;
@@ -537,6 +548,7 @@
           say('Mic unavailable — capturing Meet audio & CC only.');
         }
       }
+      if (pulseCtx !== localCtx) return;
 
       const callBuf = new Float32Array(512);
       const micBuf = new Float32Array(512);
@@ -611,9 +623,12 @@
       };
       nextChunk();
     } catch (e) {
-      say('Pulse error: ' + e.message);
-      safeSend({ type: 'PULSE_STATUS', event: 'error', text: 'Pulse error: ' + e.message });
+      const errMsg = e?.message || String(e);
+      say('Pulse error: ' + errMsg);
+      safeSend({ type: 'PULSE_STATUS', event: 'error', text: 'Pulse error: ' + errMsg });
       stopPulse(true);
+    } finally {
+      pulseStarting = false;
     }
   }
 
