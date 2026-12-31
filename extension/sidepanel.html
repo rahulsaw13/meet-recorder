@@ -14,8 +14,9 @@
     .wrap { padding:10px 12px; overflow-y:auto; flex:1; display:flex; flex-direction:column; gap:10px; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px; }
     .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
-    select, input, textarea { background:#020617; color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font:inherit; font-size:11px; }
-    input, textarea { width:100%; }
+    select, input:not([type="checkbox"]), textarea { background:#020617; color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font:inherit; font-size:11px; }
+    input:not([type="checkbox"]), textarea { width:100%; }
+    input[type="checkbox"] { width:14px; height:14px; margin:0; flex-shrink:0; accent-color:#38bdf8; }
     button { font:inherit; font-size:11px; font-weight:600; border:1px solid var(--border); border-radius:7px; padding:6px 10px; cursor:pointer; background:#1e293b; color:var(--text); }
     button:hover { filter:brightness(1.15); }
     button.primary { background:#0ea5e9; color:#020617; border-color:#0ea5e9; }
@@ -26,7 +27,12 @@
     pre { margin:0; white-space:pre-wrap; word-break:break-word; font:11px/1.5 ui-monospace, Consolas, monospace; color:#e2e8f0; background:#020617; border:1px solid var(--border); border-radius:7px; padding:8px; max-height:240px; overflow-y:auto; }
     .muted { color:var(--muted); font-size:10px; }
     .err { color:#fda4af; font-size:11px; }
-    label.inline { display:flex; align-items:center; gap:5px; font-size:11px; color:var(--muted); cursor:pointer; }
+    .warn { color:#fcd34d; font-size:10px; }
+    label.inline { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); cursor:pointer; }
+    .meters { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:7px; background:#020617; border:1px solid var(--border); font-size:10px; }
+    .mbar { display:inline-block; width:44px; height:6px; background:#1e293b; border-radius:999px; overflow:hidden; vertical-align:middle; margin-left:4px; }
+    .mbar > i { display:block; height:100%; width:0%; background:#34d399; transition:width .12s; }
+    .mbar.mic > i { background:#38bdf8; }
   </style>
 </head>
 <body>
@@ -37,9 +43,9 @@
 
   <div class="wrap">
     <!-- API Config -->
-    <div class="card" style="display:flex; flex-direction:column; gap:6px;">
-      <div class="row" style="justify-content:space-between;">
-        <select id="provider">
+    <div class="card" style="display:flex; flex-direction:column; gap:7px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:nowrap;">
+        <select id="provider" style="flex:1;">
           <option value="groq">Groq (Fastest Whisper)</option>
           <option value="gemini">Google Gemini (Flash-Lite)</option>
           <option value="openai">OpenAI (GPT-4o-mini)</option>
@@ -47,13 +53,17 @@
         <button id="saveKey">Save</button>
       </div>
       <input id="apiKey" type="password" placeholder="Paste API key (stored locally only)" />
-      <div class="row" style="justify-content:space-between;">
-        <label class="inline"><input id="autoLive" type="checkbox" checked /> Auto live notes + final flow diagram</label>
-        <span class="muted" id="sttBadge">CC: ready</span>
+      <label class="inline"><input id="autoLive" type="checkbox" checked /> <span>Auto live notes + final flow diagram</span></label>
+      <label class="inline" style="color:#34d399;"><input id="audioStt" type="checkbox" /> <span>Audio STT fallback (when CC is off)</span></label>
+    </div>
+
+    <!-- Live Audio Health Meters -->
+    <div class="meters">
+      <div class="row" style="gap:10px;">
+        <span>Call<span class="mbar"><i id="callBar"></i></span></span>
+        <span>Mic<span class="mbar mic"><i id="micBar"></i></span></span>
       </div>
-      <div class="row" style="justify-content:space-between;">
-        <label class="inline" style="color:#34d399;" title="Off by default: uses Google Meet's FREE built-in live captions (CC) with speaker names and zero API calls. Turn ON only if CC is disabled."><input id="audioStt" type="checkbox" /> Audio STT fallback (when CC is off)</label>
-      </div>
+      <span class="muted" id="sttBadge">Waiting for ⚡ Pulse</span>
     </div>
 
     <!-- Live Transcript -->
@@ -63,7 +73,7 @@
         <button id="clearBtn">Clear</button>
       </div>
       <div class="feed" id="feed">
-        <div class="muted">Click <b>⚡ Pulse</b> (or <b>● Record</b>) inside Google Meet to stream live audio here.</div>
+        <div class="muted">Click <b>⚡ Pulse</b> inside Google Meet to start. If you just updated the extension, press <b>F5</b> on the Meet tab first.</div>
       </div>
       <div id="slidesBar" class="row" style="display:none; overflow-x:auto; flex-wrap:nowrap; gap:5px; padding-top:2px;">
         <span class="muted" id="slidesLabel" style="flex-shrink:0;">Slides (0)</span>

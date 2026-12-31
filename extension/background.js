@@ -1,5 +1,5 @@
-// Service worker for Meet Recorder + PulseEngine v2.0
-// Opens the side panel and bridges fast audio/transcript messages between content.js and sidepanel.js.
+// Service worker for Meet Recorder + PulseEngine v3.1
+// Opens the side panel and cleanly bridges messages without duplicate re-broadcasts.
 
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
@@ -29,13 +29,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   }
 
-  // Forward Meet live captions, audio chunks, slide keyframes & status straight to the open Side Panel
-  if (
-    msg.type === 'PULSE_CAPTION' ||
-    msg.type === 'PULSE_AUDIO_CHUNK' ||
-    msg.type === 'PULSE_KEYFRAME' ||
-    msg.type === 'PULSE_STATUS'
-  ) {
-    chrome.runtime.sendMessage(msg).catch(() => {});
-  }
+  // Note: In Chrome MV3, chrome.runtime.sendMessage from content.js ALREADY reaches
+  // the open Side Panel directly. We do NOT re-broadcast here to prevent 2x duplicates!
+  return false;
 });

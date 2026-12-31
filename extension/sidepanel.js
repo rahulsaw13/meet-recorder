@@ -31,11 +31,14 @@ Your job is to turn live meeting transcripts into crisp, accurate notes and tech
 
 const transcript = [];
 const slideFrames = [];
+const seenChunkIds = new Set();
+const seenCaptionKeys = new Set();
 let lastOutput = '';
 let activeController = null;
 let lastAutoIndex = 0;
 let autoInFlight = false;
 let autoTimer = null;
+let lastHeartbeatAt = 0;
 
 function nowLabel() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -121,8 +124,14 @@ function base64ToBlob(base64, mimeType) {
   return new Blob([bytes], { type: mimeType || 'audio/webm' });
 }
 
-async function transcribeChunk(base64, mimeType) {
+async function transcribeChunk(base64, mimeType, chunkId) {
   const cfg = getConfig();
+  // Deduplicate in case a message is ever delivered twice
+  if (chunkId) {
+    if (seenChunkIds.has(chunkId)) return;
+    seenChunkIds.add(chunkId);
+    if (seenChunkIds.size > 300) seenChunkIds.clear();
+  }
   // By default, use FREE Google Meet Live Captions (CC) — only call audio STT if user enabled fallback
   if (!cfg.audioStt) return;
   if (!cfg.apiKey) {
@@ -146,7 +155,14 @@ async function transcribeChunk(base64, mimeType) {
         headers: { Authorization: `Bearer ${cfg.apiKey}` },
         body: form,
       });
-      if (!res.ok) throw new Error(`STT HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = `STT HTTP ${res.status}`;
+        try {
+          const b = await res.json();
+          detail = b?.error?.message || detail;
+        } catch {}
+        throw new Error(detail);
+      }
       const json = await res.json();
       text = (json.text || '').trim();
     } else if (cfg.provider === 'gemini') {
@@ -167,7 +183,15 @@ async function transcribeChunk(base64, mimeType) {
           generationConfig: { temperature: 0, maxOutputTokens: 256 },
         }),
       });
-      if (!res.ok) throw new Error(`Gemini STT HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = `Gemini STT HTTP ${res.status}`;
+        try {
+          const b = await res.json();
+          const first = Array.isArray(b) ? b[0] : b;
+          detail = first?.error?.message || detail;
+        } catch {}
+        throw new Error(detail);
+      }
       const json = await res.json();
       text = (json?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
     }
@@ -176,7 +200,7 @@ async function transcribeChunk(base64, mimeType) {
     $('sttBadge').textContent = `STT: ${ms}ms`;
 
     if (text && text.length > 1) {
-      addTranscriptLine(text, 'call');
+      addTranscriptLine(text, 'audio');
     }
   } catch (err) {
     $('sttBadge').textContent = 'STT: err';
@@ -329,25 +353,53 @@ async function runInference(userPrompt, mode = 'notes', isAuto = false) {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
+  if (msg.type === 'PULSE_HEARTBEAT') {
+    lastHeartbeatAt = Date.now();
+    $('callBar').style.width = `${msg.callLevel || 0}%`;
+    $('micBar').style.width = `${msg.micLevel || 0}%`;
+    const cfg = getConfig();
+    if (msg.ccActive && !cfg.audioStt) {
+      $('sttBadge').textContent = `CC ON · ${msg.captionsCount || 0} lines`;
+    } else if (cfg.audioStt) {
+      $('sttBadge').textContent = `Sent ${msg.chunksSent || 0} · Quiet ${msg.chunksSkipped || 0}`;
+    } else if (!msg.ccActive) {
+      $('sttBadge').textContent = 'Turn on CC or STT';
+    }
+    return;
+  }
   if (msg.type === 'PULSE_CAPTION' && msg.text) {
+    const key = `${msg.speaker || 'call'}:${msg.text}`;
+    if (seenCaptionKeys.has(key)) return;
+    seenCaptionKeys.add(key);
+    if (seenCaptionKeys.size > 400) seenCaptionKeys.clear();
     $('sttBadge').textContent = 'CC: FREE live';
     addTranscriptLine(msg.text, msg.speaker || 'call');
   }
   if (msg.type === 'PULSE_AUDIO_CHUNK' && msg.base64) {
-    void transcribeChunk(msg.base64, msg.mimeType);
+    void transcribeChunk(msg.base64, msg.mimeType, msg.chunkId);
   }
   if (msg.type === 'PULSE_KEYFRAME' && msg.dataUrl) {
     addSlideFrame(msg.dataUrl);
   }
   if (msg.type === 'PULSE_STATUS') {
-    if (msg.text) setStatus(msg.text);
-    // Automatically run final Complete Notes + Flow Diagram when the meeting stops!
-    if (msg.event === 'stopped' && getConfig().autoLive && transcript.length > 0) {
-      setStatus('Meeting stopped — generating final notes & technical flow diagram…');
-      void runFinalWrapUp();
+    if (msg.text) setStatus(msg.text, msg.event === 'error');
+    if (msg.event === 'stopped') {
+      $('callBar').style.width = '0%';
+      $('micBar').style.width = '0%';
+      if (getConfig().autoLive && transcript.length > 0) {
+        setStatus('Meeting stopped — generating final notes & technical flow diagram…');
+        void runFinalWrapUp();
+      }
     }
   }
 });
+
+// Friendly warning if the user reloads the extension without refreshing Meet
+setInterval(() => {
+  if (lastHeartbeatAt > 0 && Date.now() - lastHeartbeatAt > 4000) {
+    $('sttBadge').textContent = 'Paused / F5 Meet';
+  }
+}, 2500);
 
 $('saveKey').onclick = saveConfig;
 $('provider').onchange = saveConfig;
@@ -356,17 +408,29 @@ $('audioStt').onchange = saveConfig;
 $('clearBtn').onclick = () => {
   transcript.length = 0;
   slideFrames.length = 0;
+  seenChunkIds.clear();
+  seenCaptionKeys.clear();
   lastAutoIndex = 0;
   lastOutput = '';
   $('slidesBar').style.display = 'none';
   $('feed').innerHTML = '<div class="muted">Cleared.</div>';
   $('output').textContent = 'Ready.';
 };
-$('notesBtn').onclick = () => void runFinalWrapUp();
+$('notesBtn').onclick = () => {
+  if (transcript.length === 0) {
+    setStatus('No transcript yet — speak in Meet with CC or Audio STT fallback ON first.', true);
+    return;
+  }
+  void runFinalWrapUp();
+};
 $('diagramBtn').onclick = () => {
+  if (transcript.length === 0 && slideFrames.length === 0) {
+    setStatus('No transcript or slides yet — start ⚡ Pulse in Meet first.', true);
+    return;
+  }
   const fullTranscript = transcript.map((t) => `[${t.time}] ${t.text}`).join('\n');
   void runInference(
-    `Create a clear Mermaid flowchart diagram summarizing the technical workflow, architecture, or process discussed.\n\nTRANSCRIPT:\n${fullTranscript || '(no transcript yet)'}`,
+    `Create a clear Mermaid flowchart diagram summarizing the technical workflow, architecture, or process discussed.\n\nTRANSCRIPT:\n${fullTranscript || '(use attached slides)'}`,
     'diagram',
     false,
   );
