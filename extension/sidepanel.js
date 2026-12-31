@@ -1,7 +1,7 @@
-// PulseEngine Side Panel Plugin for Meet Recorder v2.1 (Fully Automatic)
-// - Captures 3.5s silence-gated Meet+Mic audio chunks from content.js
-// - Transcribes live via Groq Whisper / Gemini Flash-Lite / OpenAI
-// - Automatically updates running notes every ~15s (NO wake word required!)
+// PulseEngine Side Panel Plugin for Meet Recorder v3.0 (100% Self-Contained, Zero External Server)
+// - Reads FREE speaker-labeled Google Meet Live Captions (CC) straight from the DOM (0 API calls, 0 server!)
+// - Optional direct Audio STT fallback (Groq Whisper / Gemini Flash-Lite / OpenAI) when CC is off
+// - Automatically captures presentation slides & updates running notes every ~15s
 // - Automatically generates Complete Notes + Technical Flow Diagram (Mermaid) when the meeting stops
 
 const $ = (id) => document.getElementById(id);
@@ -52,7 +52,7 @@ function getConfig() {
     provider: $('provider').value,
     apiKey: $('apiKey').value.trim(),
     autoLive: $('autoLive').checked,
-    localWhisper: $('localWhisper').checked,
+    audioStt: $('audioStt').checked,
   };
 }
 
@@ -63,7 +63,7 @@ function loadConfig() {
     if (cfg.provider) $('provider').value = cfg.provider;
     if (cfg.apiKey) $('apiKey').value = cfg.apiKey;
     if (typeof cfg.autoLive === 'boolean') $('autoLive').checked = cfg.autoLive;
-    if (typeof cfg.localWhisper === 'boolean') $('localWhisper').checked = cfg.localWhisper;
+    if (typeof cfg.audioStt === 'boolean') $('audioStt').checked = cfg.audioStt;
   });
 }
 
@@ -101,7 +101,7 @@ function addTranscriptLine(text, tag = 'call') {
 function addSlideFrame(dataUrl) {
   if (!dataUrl) return;
   slideFrames.push(dataUrl);
-  while (slideFrames.length > 4) slideFrames.shift();
+  while (slideFrames.length > 8) slideFrames.shift();
   const bar = $('slidesBar');
   bar.style.display = 'flex';
   bar.innerHTML = `<span class="muted" id="slidesLabel" style="flex-shrink:0;">Slides (${slideFrames.length})</span>`;
@@ -123,8 +123,10 @@ function base64ToBlob(base64, mimeType) {
 
 async function transcribeChunk(base64, mimeType) {
   const cfg = getConfig();
-  if (!cfg.localWhisper && !cfg.apiKey) {
-    setStatus('Paste an API key above (or enable Free Local Whisper) to start transcription.', true);
+  // By default, use FREE Google Meet Live Captions (CC) — only call audio STT if user enabled fallback
+  if (!cfg.audioStt) return;
+  if (!cfg.apiKey) {
+    setStatus('Paste an API key above to use Audio STT fallback, or turn on Meet CC captions (free).', true);
     return;
   }
   const start = performance.now();
@@ -132,18 +134,7 @@ async function transcribeChunk(base64, mimeType) {
 
   try {
     let text = '';
-    if (cfg.localWhisper) {
-      const blob = base64ToBlob(base64, mimeType);
-      const form = new FormData();
-      form.append('file', blob, 'chunk.webm');
-      const res = await fetch('http://localhost:8765/v1/audio/transcriptions', {
-        method: 'POST',
-        body: form,
-      });
-      if (!res.ok) throw new Error(`Local Whisper HTTP ${res.status}`);
-      const json = await res.json();
-      text = (json.text || '').trim();
-    } else if (cfg.provider === 'groq' || cfg.provider === 'openai') {
+    if (cfg.provider === 'groq' || cfg.provider === 'openai') {
       const blob = base64ToBlob(base64, mimeType);
       const form = new FormData();
       form.append('file', blob, 'chunk.webm');
@@ -257,7 +248,7 @@ async function runInference(userPrompt, mode = 'notes', isAuto = false) {
   let full = '';
 
   const supportsVision = cfg.provider !== 'groq';
-  const usableFrames = supportsVision ? slideFrames.slice(-3) : [];
+  const usableFrames = supportsVision ? slideFrames.slice(-6) : [];
   const finalPrompt =
     usableFrames.length > 0
       ? `${userPrompt}\n\nATTACHED PRESENTATION FRAMES (${usableFrames.length}): Read any slides, diagrams, tables, code, or numbers visible in these frames alongside the transcript.`
@@ -338,6 +329,10 @@ async function runInference(userPrompt, mode = 'notes', isAuto = false) {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
+  if (msg.type === 'PULSE_CAPTION' && msg.text) {
+    $('sttBadge').textContent = 'CC: FREE live';
+    addTranscriptLine(msg.text, msg.speaker || 'call');
+  }
   if (msg.type === 'PULSE_AUDIO_CHUNK' && msg.base64) {
     void transcribeChunk(msg.base64, msg.mimeType);
   }
@@ -357,7 +352,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 $('saveKey').onclick = saveConfig;
 $('provider').onchange = saveConfig;
 $('autoLive').onchange = saveConfig;
-$('localWhisper').onchange = saveConfig;
+$('audioStt').onchange = saveConfig;
 $('clearBtn').onclick = () => {
   transcript.length = 0;
   slideFrames.length = 0;

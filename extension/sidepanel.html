@@ -49,10 +49,10 @@
       <input id="apiKey" type="password" placeholder="Paste API key (stored locally only)" />
       <div class="row" style="justify-content:space-between;">
         <label class="inline"><input id="autoLive" type="checkbox" checked /> Auto live notes + final flow diagram</label>
-        <span class="muted" id="sttBadge">STT: waiting</span>
+        <span class="muted" id="sttBadge">CC: ready</span>
       </div>
       <div class="row" style="justify-content:space-between;">
-        <label class="inline" style="color:#34d399;"><input id="localWhisper" type="checkbox" /> Free Local Whisper (localhost:8765)</label>
+        <label class="inline" style="color:#34d399;" title="Off by default: uses Google Meet's FREE built-in live captions (CC) with speaker names and zero API calls. Turn ON only if CC is disabled."><input id="audioStt" type="checkbox" /> Audio STT fallback (when CC is off)</label>
       </div>
     </div>
 

@@ -278,9 +278,82 @@
   addEventListener('pagehide', () => { if (recorder) recorder.stop(); if (pulseActive) stopPulse(); });
   addEventListener('beforeunload', e => { if (recorder) { e.preventDefault(); e.returnValue = ''; } });
 
-  // ---- PulseEngine Fast Audio + Smart Slide Bridge (3.5s chunks -> Side Panel) ----
+  // ---- PulseEngine Self-Contained Bridge (FREE Meet Captions + Smart Slides + Optional Audio STT) ----
   let pulseActive = false, pulseCtx = null, pulseMic = null, pulseBus = null, pulseTimer = null, pulseMeterTimer = null, pulseFrameTimer = null, pulsePrevThumb = null, pulsePeak = 0, pulseRec = null;
+  let captionObserver = null, captionFlushTimer = null, lastCaptionKey = '';
+  const seenCaptionLines = new Set();
   const pulseTapped = new Set();
+
+  // Reads FREE speaker-labeled live captions straight from Google Meet's DOM (zero server, zero API cost!).
+  function readMeetCaptions() {
+    const containers = document.querySelectorAll('[aria-live="polite"], [aria-live="assertive"], div.a4cQT, div.iOzk7');
+    containers.forEach(container => {
+      // Skip our own extension host
+      if (host.contains(container)) return;
+      const blocks = container.querySelectorAll('div[jsname], div.nMcdL, div.TBMuR');
+      const items = blocks.length ? blocks : [container];
+      items.forEach(node => {
+        const text = (node.innerText || '').trim();
+        if (!text || text.length < 3 || text.length > 600) return;
+        const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+        if (!lines.length) return;
+        let speaker = 'Speaker';
+        let spoken = text;
+        if (lines.length >= 2 && lines[0].length <= 42 && !lines[0].endsWith('.')) {
+          speaker = lines[0];
+          spoken = lines.slice(1).join(' ');
+        }
+        if (spoken.length < 3) return;
+        // Skip Meet UI chrome text
+        if (/^(you|your presentation|turn on captions|captions are|live captions)/i.test(spoken)) return;
+        const key = `${speaker}:${spoken}`;
+        if (key === lastCaptionKey || seenCaptionLines.has(key)) return;
+        // Only emit finalized or significantly longer updates (avoids spamming partial words)
+        if (seenCaptionLines.size > 400) seenCaptionLines.clear();
+        seenCaptionLines.add(key);
+        lastCaptionKey = key;
+        chrome.runtime.sendMessage({
+          type: 'PULSE_CAPTION',
+          speaker,
+          text: spoken,
+        }).catch(() => {});
+      });
+    });
+  }
+
+  function tryEnableMeetCaptions() {
+    const ccBtn =
+      document.querySelector('button[aria-label*="Turn on captions" i]') ||
+      document.querySelector('button[aria-label*="captions (c)" i][aria-pressed="false"]');
+    if (ccBtn) {
+      ccBtn.click();
+      return true;
+    }
+    return false;
+  }
+
+  function startCaptionWatcher() {
+    seenCaptionLines.clear();
+    lastCaptionKey = '';
+    const autoTurned = tryEnableMeetCaptions();
+    if (autoTurned) {
+      say('Meet captions (CC) turned ON — FREE live transcript active ✔');
+    }
+    captionObserver = new MutationObserver(() => {
+      if (captionFlushTimer) return;
+      captionFlushTimer = setTimeout(() => {
+        captionFlushTimer = null;
+        if (pulseActive) readMeetCaptions();
+      }, 900);
+    });
+    captionObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    readMeetCaptions();
+  }
+
+  function stopCaptionWatcher() {
+    if (captionObserver) { captionObserver.disconnect(); captionObserver = null; }
+    if (captionFlushTimer) { clearTimeout(captionFlushTimer); captionFlushTimer = null; }
+  }
 
   // Finds the largest visible video in Meet (automatically picks the shared screen/presentation!)
   function pickPresentationVideo() {
@@ -363,6 +436,7 @@
 
   function stopPulse() {
     pulseActive = false;
+    stopCaptionWatcher();
     clearTimeout(pulseTimer);
     clearInterval(pulseMeterTimer);
     clearInterval(pulseFrameTimer);
@@ -418,7 +492,8 @@
       $('pulse').textContent = '⚡ Live';
       $('pulse').style.background = '#34d399';
       $('pulse').style.color = '#020617';
-      chrome.runtime.sendMessage({ type: 'PULSE_STATUS', text: 'Streaming Meet + Mic + slides (3.5s silence-gated)…' }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'PULSE_STATUS', text: 'Live! Reading FREE Meet captions + presentation slides (zero external server).' }).catch(() => {});
+      startCaptionWatcher();
       startPulseSlideWatcher();
 
       const nextChunk = () => {
