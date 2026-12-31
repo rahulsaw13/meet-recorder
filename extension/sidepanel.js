@@ -76,28 +76,50 @@ function saveConfig() {
   });
 }
 
-function addTranscriptLine(text, tag = 'call') {
+function addTranscriptLine(text, tag = 'call', isCaption = false) {
   if (!text) return;
-  const entry = { time: nowLabel(), tag, text };
-  transcript.push(entry);
   const feed = $('feed');
-  if (transcript.length === 1) feed.innerHTML = '';
-  const div = document.createElement('div');
-  div.className = 'line';
-  div.innerHTML = `<div class="meta"><span>${tag.toUpperCase()}</span><span>${entry.time}</span></div>`;
-  const p = document.createElement('div');
-  p.textContent = text;
-  div.appendChild(p);
-  feed.appendChild(div);
-  feed.scrollTop = feed.scrollHeight;
+  const nowMs = Date.now();
+  const prev = transcript[transcript.length - 1];
 
-  // Schedule automatic rolling notes update (debounced ~15s after new speech)
+  // For fast streaming CC captions, update the speaker's latest line in place
+  // instead of flooding the feed with duplicate partial boxes!
+  if (
+    isCaption &&
+    prev &&
+    prev.tag === tag &&
+    prev.isCaption &&
+    nowMs - (prev.ts || 0) < 6000 &&
+    (text.startsWith(prev.text.slice(0, Math.min(18, prev.text.length))) || prev.text.startsWith(text))
+  ) {
+    prev.text = text;
+    prev.ts = nowMs;
+    const lastDiv = feed.lastElementChild;
+    if (lastDiv && lastDiv.lastElementChild) {
+      lastDiv.lastElementChild.textContent = text;
+    }
+    feed.scrollTop = feed.scrollHeight;
+  } else {
+    const entry = { time: nowLabel(), tag, text, isCaption, ts: nowMs };
+    transcript.push(entry);
+    if (transcript.length === 1) feed.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'line';
+    div.innerHTML = `<div class="meta"><span>${tag.toUpperCase()}</span><span>${entry.time}</span></div>`;
+    const p = document.createElement('div');
+    p.textContent = text;
+    div.appendChild(p);
+    feed.appendChild(div);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  // Fast automatic rolling notes update (6s debounce after new speech)
   const cfg = getConfig();
   if (cfg.autoLive && cfg.apiKey && !autoTimer) {
     autoTimer = setTimeout(() => {
       autoTimer = null;
       void runAutoNotesTick();
-    }, 15000);
+    }, 6000);
   }
 }
 
@@ -373,7 +395,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     seenCaptionKeys.add(key);
     if (seenCaptionKeys.size > 400) seenCaptionKeys.clear();
     $('sttBadge').textContent = 'CC: FREE live';
-    addTranscriptLine(msg.text, msg.speaker || 'call');
+    addTranscriptLine(msg.text, msg.speaker || 'call', true);
   }
   if (msg.type === 'PULSE_AUDIO_CHUNK' && msg.base64) {
     void transcribeChunk(msg.base64, msg.mimeType, msg.chunkId);

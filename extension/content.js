@@ -380,7 +380,7 @@
       captionFlushTimer = setTimeout(() => {
         captionFlushTimer = null;
         if (pulseActive) readMeetCaptions();
-      }, 900);
+      }, 120); // near-instant live caption delivery
     });
     captionObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
     readMeetCaptions();
@@ -593,33 +593,59 @@
       const nextChunk = () => {
         if (!pulseActive) return;
         let peakInChunk = pulsePeak;
+        let sawSpeech = peakInChunk >= SILENCE_THRESHOLD;
+        let silentMs = 0;
+        let chunkElapsedMs = 0;
+        let stoppedEarly = false;
         pulsePeak = 0;
         const chunks = [];
         let r;
         try {
-          r = new MediaRecorder(dest.stream, { mimeType: audioMime || undefined, audioBitsPerSecond: 48000 });
+          r = new MediaRecorder(dest.stream, { mimeType: audioMime || undefined, audioBitsPerSecond: 40000 });
         } catch (err) {
           say('Recorder error: ' + err.message);
           return;
         }
         pulseRec = r;
-        const poll = setInterval(() => { if (pulsePeak > peakInChunk) peakInChunk = pulsePeak; }, 120);
+        const finishChunk = () => {
+          if (stoppedEarly) return;
+          stoppedEarly = true;
+          clearInterval(poll);
+          clearTimeout(pulseTimer);
+          if (r.state !== 'inactive') { try { r.stop(); } catch {} }
+          nextChunk();
+        };
+
+        // Fast end-of-utterance check: flush immediately after ~450ms pause once speech was heard
+        const poll = setInterval(() => {
+          chunkElapsedMs += 100;
+          const p = pulsePeak;
+          pulsePeak = 0;
+          if (p > peakInChunk) peakInChunk = p;
+          if (p >= SILENCE_THRESHOLD) {
+            sawSpeech = true;
+            silentMs = 0;
+          } else if (sawSpeech) {
+            silentMs += 100;
+            if (silentMs >= 450 && chunkElapsedMs >= 800) {
+              finishChunk();
+            }
+          }
+        }, 100);
+
         r.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
         r.onstop = () => {
           clearInterval(poll);
           if (!pulseActive && !chunks.length) return;
           const totalBytes = chunks.reduce((a, b) => a + b.size, 0);
-          if (peakInChunk >= SILENCE_THRESHOLD && totalBytes > 1200) {
+          if (peakInChunk >= SILENCE_THRESHOLD && totalBytes > 900) {
             sendChunkToPanel(new Blob(chunks, { type: audioMime || 'audio/webm' }), peakInChunk);
           } else {
             pulseChunksSkipped++;
           }
         };
         r.start();
-        pulseTimer = setTimeout(() => {
-          if (r.state !== 'inactive') { try { r.stop(); } catch {} }
-          nextChunk();
-        }, 3500);
+        pulseTimer = setTimeout(finishChunk, 2200); // max 2.2s latency even during continuous speech
       };
       nextChunk();
     } catch (e) {
